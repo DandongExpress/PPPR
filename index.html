@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PPPR: mmWave radar input for human pose estimation, joint by joint</title>
+<meta name="description" content="Interactive demo and short tutorial of PPPR, a physics-informed representation for mmWave human pose estimation: radar heatmap, point cloud, PPPR, PPPR-Heatmap and PPPR-PC side by side.">
+<meta name="author" content="Shuntian Zheng">
+<link rel="canonical" href="https://dandongexpress.github.io/PPPR/">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="PPPR: mmWave radar input, joint by joint">
+<meta property="og:description" content="See the same radar frames as heatmap, point cloud and PPPR. Interactive demo, short tutorial and code.">
+<meta property="og:url" content="https://dandongexpress.github.io/PPPR/">
+<meta property="og:image" content="https://dandongexpress.github.io/PPPR/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="style.css">
+<script type="application/ld+json">
+{"@context": "https://schema.org", "@type": "ScholarlyArticle",
+ "headline": "Person Parametric Physics-informed Representation for mmWave-based Human Pose Estimation",
+ "author": [{"@type": "Person", "name": "Shuntian Zheng", "url": "https://zhengshuntian.github.io/"}, {"@type": "Person", "name": "Jiaqi Li"},
+  {"@type": "Person", "name": "Guangming Wang"}, {"@type": "Person", "name": "Minzhe Ni"}, {"@type": "Person", "name": "Arnad Palit"},
+  {"@type": "Person", "name": "Giovanni Montana"}, {"@type": "Person", "name": "Yu Guan"}],
+ "url": "https://dandongexpress.github.io/PPPR/", "sameAs": "https://arxiv.org/abs/2512.23054"}
+</script>
+</head>
+<body>
+<header><div class="wrap">
+  <a class="brand" href="#top">PPPR</a>
+  <nav style="display:contents">
+    <a class="keep" href="#demo-section">Demo</a><a class="keep" href="#try">Tutorial</a><a href="#results">Results</a><a href="#run">Run it</a><a class="keep" href="https://github.com/DandongExpress/PPPR">GitHub</a>
+  </nav>
+</div></header>
+
+<main id="top">
+<div class="hero"><div class="wrap two-one">
+  <div>
+  <h1>Radar input, joint by joint</h1>
+  <p class="lead">A radar heatmap shows the person together with clutter. A point cloud removes clutter, but also parts of the person. PPPR describes each joint of the body as one Gaussian and fits these Gaussians to the radar signal.</p>
+  <div class="actions">
+    <a class="button" href="https://colab.research.google.com/github/DandongExpress/PPPR/blob/main/notebooks/heatmap_to_pppr.ipynb">Run it in Colab</a>
+    <a href="https://arxiv.org/abs/2512.23054">Paper</a>
+    <a href="https://github.com/DandongExpress/PPPR">Code and weights</a>
+    <a href="#cite">Cite</a>
+  </div>
+  </div>
+  <div class="paper"><b>Person Parametric Physics-informed Representation for mmWave-based Human Pose Estimation</b>
+    <p><a href="https://zhengshuntian.github.io/">Shuntian Zheng</a>, Jiaqi Li, Guangming Wang, Minzhe Ni, Arnad Palit, Giovanni Montana, Yu Guan</p>
+    <p>University of Warwick, University of Cambridge</p><p>Accepted at ACM IMWUT</p></div>
+</div></div>
+
+<section id="demo-section" style="border:0;padding-top:12px"><div class="wrap">
+  <h2>Five views of the same moment</h2>
+  <div class="figure" id="demo">
+    <div class="controls">
+      <button type="button" id="play">Play</button>
+      <input type="range" id="time" min="0" max="119" value="0" aria-label="Time">
+      <span id="clock">0.0 s</span>
+      <div class="choice" id="clips" role="group" aria-label="Recording"></div>
+    </div>
+    <div class="tour">
+      <div class="choice" id="steps" role="group" aria-label="Explain a view"><button type="button" data-v="0">All</button><button type="button" data-v="1">1</button><button type="button" data-v="2">2</button><button type="button" data-v="3">3</button><button type="button" data-v="4">4</button><button type="button" data-v="5">5</button></div>
+      <p id="explain" aria-live="polite">Loading the recording.</p>
+    </div>
+    <div class="views">
+      <div class="view" style="grid-area:a"><h3><span>1</span>Heatmap</h3><p>Measured by the radar, distance in metres</p><canvas id="v1" role="img" aria-label="Measured radar heatmap of the current frame"></canvas></div>
+      <div class="view" style="grid-area:b"><h3><span>2</span>Point cloud</h3><p>Strongest cells of the heatmap</p><canvas id="v2" class="turn" role="img" aria-label="Point cloud from the measured heatmap"></canvas></div>
+      <div class="view" style="grid-area:c"><h3><span>3</span>PPPR</h3><p>26 Gaussians, one for each joint. Drag to turn.</p><canvas id="v3" class="turn" role="img" aria-label="PPPR: 26 Gaussians, one for each joint"></canvas></div>
+      <div class="view" style="grid-area:d"><h3><span>4</span>PPPR-Heatmap</h3><p>Simulated from PPPR, distance in metres</p><canvas id="v4" role="img" aria-label="Heatmap simulated from PPPR"></canvas></div>
+      <div class="view" style="grid-area:e"><h3><span>5</span>PPPR-PC</h3><p>Strongest cells of the PPPR-Heatmap</p><canvas id="v5" class="turn" role="img" aria-label="Point cloud from the PPPR-Heatmap"></canvas></div>
+    </div>
+    <div class="legend">
+      <span>Power −20 dB<i class="ramp" style="background:linear-gradient(90deg,#440154,#3e4a89,#26828e,#35b779,#fde725)"></i>0 dB</span>
+      <span>Towards the radar<i class="ramp" style="background:linear-gradient(90deg,#235f98,#a8b2be,#c8560f)"></i>away</span>
+      <span><i class="dash"></i>Motion capture, only for comparison</span>
+    </div>
+    <div class="controls" style="margin-top:16px">
+      <div class="choice" id="maps" role="group" aria-label="Axis of the heatmaps"><button type="button" data-v="0">Side angle</button><button type="button" data-v="1">Height angle</button><button type="button" data-v="2">Velocity</button></div>
+      <div class="choice" id="views" role="group" aria-label="Direction of the 3D views"><button type="button" data-v="angle">Angled</button><button type="button" data-v="front">Front</button><button type="button" data-v="side">Side</button><button type="button" data-v="top">Top</button></div>
+      <label><input type="checkbox" id="truth" checked>Motion capture</label>
+    </div>
+  </div>
+  <p class="small soft" style="margin-top:14px;max-width:60rem">Four recordings of one person from the public <a href="https://zenodo.org/records/14738837">mmRadPose</a> dataset, 8 seconds each, computed with the <a href="https://github.com/DandongExpress/PPPR">released code</a>. PPPR is computed without the motion capture; its starting point is the average body of other people.</p>
+</div></section>
+
+<section id="try"><div class="wrap">
+  <h2>Try it: what does a radar see of one joint?</h2>
+  <p class="intro">PPPR rests on a radar simulation: it predicts the heatmap that a Gaussian would cause. Here you can move one Gaussian yourself.</p>
+  <div class="figure simulator">
+    <div>
+      <div class="choice" id="presets" role="group" aria-label="Example"><button type="button" data-v="one">One joint</button><button type="button" data-v="merged">Two together</button><button type="button" data-v="separate">Two turning</button></div>
+      <p id="s-text" class="small"></p>
+      <label class="slider"><span>Distance <output id="o-distance"></output></span><input type="range" id="s-distance" aria-label="Distance" min="1.5" max="6" step="0.1"></label>
+      <label class="slider"><span>Angle <output id="o-angle"></output></span><input type="range" id="s-angle" aria-label="Angle" min="-60" max="60" step="1"></label>
+      <label class="slider"><span>Velocity <output id="o-velocity"></output></span><input type="range" id="s-velocity" aria-label="Velocity" min="-1.5" max="1.5" step="0.1"></label>
+      <label class="slider"><span>Size <output id="o-size"></output></span><input type="range" id="s-size" aria-label="Size" min="2" max="50" step="1"></label>
+    </div>
+    <div class="view"><h3>Distance and angle</h3><canvas id="s1" role="img" aria-label="Simulated heatmap, distance and angle"></canvas></div>
+    <div class="view"><h3>Distance and velocity</h3><canvas id="s2" role="img" aria-label="Simulated heatmap, distance and velocity"></canvas></div>
+  </div>
+
+  <h2 style="margin-top:56px">From heatmap to PPPR in three steps</h2>
+  <ol class="steps">
+    <li><h3>Start</h3><p>Every radar reflection has a position and a velocity. The reflections are clustered and mapped to the human skeleton. Each cluster becomes the Gaussian of its joint, with position, scale, rotation, velocity, opacity and Doppler features.</p></li>
+    <li><h3>Simulate</h3><p>The radar simulation above turns all Gaussians into one heatmap. It is differentiable, so it also tells how each parameter has to change to come closer to the measured heatmap.</p></li>
+    <li><h3>Fit under two constraints</h3><p>Radar: the strongest areas of both heatmaps must overlap. Body: bones keep their length and do not stretch, and joints bend only as far as real ones. 100 small steps improve both together.</p></li>
+  </ol>
+  <figure><img src="method.webp" width="1600" height="618" loading="lazy" alt="Pipeline: a real heatmap gives a coarse motion state, joints are initialised as Gaussians and optimised until the simulated heatmap matches the real one."><figcaption>The same steps in the paper, for two people. This method is called MmWave Human Parameterization (MHP).</figcaption></figure>
+</div></section>
+
+<section id="results"><div class="wrap">
+  <h2>Results in the paper</h2>
+  <p class="intro">Three pose networks, each with its original input and with PPPR. Mean joint error (MAJPE) in mm, lower is better.</p>
+  <div class="scroll"><table>
+    <thead><tr><th>Network</th><th>Original input</th><th>MMVR</th><th>HuPR</th><th>XRF55</th></tr></thead>
+    <tbody>
+      <tr><td>RETR</td><td>Heatmap</td><td>73.05 → <b>64.71</b></td><td>78.09 → <b>73.74</b></td><td>81.77 → <b>72.00</b></td></tr>
+      <tr><td>HuprModel</td><td>Heatmap</td><td>70.24 → <b>60.34</b></td><td>65.37 → <b>62.27</b></td><td>80.26 → <b>71.04</b></td></tr>
+      <tr><td>mmDiff</td><td>Point cloud</td><td>68.62 → <b>61.57</b></td><td>75.54 → <b>70.95</b></td><td>79.06 → <b>69.75</b></td></tr>
+    </tbody>
+  </table></div>
+  <p class="small soft" style="margin-top:14px;max-width:60rem">These numbers are reported in the <a href="https://arxiv.org/abs/2512.23054">paper</a> for the datasets MMVR, HuPR and XRF55. The demo on this page and the released weights use another dataset, mmRadPose, so they cannot be compared with this table.</p>
+</div></section>
+
+<section id="run"><div class="wrap">
+  <h2>Run it yourself</h2>
+  <div class="two">
+    <div>
+      <h3>In the browser</h3>
+      <p style="margin-top:8px">The notebook takes a real radar recording, makes the five views of this page and lets you change the method. It needs no GPU and no installation, and it loads a small sample of the data by itself.</p>
+      <p><a class="button" href="https://colab.research.google.com/github/DandongExpress/PPPR/blob/main/notebooks/heatmap_to_pppr.ipynb">Open the notebook in Colab</a></p>
+    </div>
+    <div>
+      <h3>In your own code</h3>
+<pre>git clone https://github.com/DandongExpress/PPPR.git
+
+mhp = MHP(radar, prior)
+theta = mhp(cubes)                     # PPPR
+x = theta.pack()                       # [frames, 26, 30]
+heatmap = to_heatmap(theta, radar)     # PPPR-Heatmap
+clouds = to_point_cloud(theta, radar)  # PPPR-PC</pre>
+      <p class="small soft" style="margin-top:10px">Complete example, training and weights: <a href="https://github.com/DandongExpress/PPPR#getting-started">README on GitHub</a></p>
+    </div>
+  </div>
+</div></section>
+
+<section id="more"><div class="wrap">
+  <h2>Keep learning</h2>
+  <ul class="links">
+    <li><a href="https://dandongexpress.github.io/RadarHPE-Toolbox/">From radar signal to human pose</a><span>Step-by-step tutorial for beginners: raw signal, heatmap, point cloud, first network</span></li>
+    <li><a href="https://github.com/DandongExpress/Doppler-Prompting-for-Stable-mmWave-based-Human-Pose-Estimation">PULSE</a><span>Pose network that uses Doppler for stable poses (ICML 2026). It reads PPPR in the released code</span></li>
+    <li><a href="https://github.com/DandongExpress/Agile-MmWave-Hpe">Agile mmWave HPE</a><span>Small model that replaces the learned radar front end with fixed physics (ICME 2026)</span></li>
+    <li><a href="https://zhengshuntian.github.io/">Shuntian Zheng</a><span>All projects and papers of the author</span></li>
+  </ul>
+  <h2 id="cite" style="margin-top:52px">Cite</h2>
+<pre id="bib">@article{zheng2025person,
+  title={Person Parametric Physics-informed Representation for mmWave-based Human Pose Estimation},
+  author={Zheng, Shuntian and Li, Jiaqi and Wang, Guangming and Ni, Minzhe and Palit, Arnad and Montana, Giovanni and Guan, Yu},
+  journal={arXiv preprint arXiv:2512.23054},
+  year={2025}
+}</pre>
+  <p style="margin-top:12px"><button type="button" id="copy">Copy</button></p>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  <p><a href="https://zhengshuntian.github.io/">Shuntian Zheng</a>, University of Warwick. Code of this page: MIT License.</p>
+  <p>Radar recordings and the figures made from them: <a href="https://zenodo.org/records/14738837">mmRadPose</a> by L. Engel et al., <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>. Changes: four recordings were cut to 8 seconds and converted to heatmaps, point clouds and PPPR.</p>
+</div></footer>
+<div id="tip"></div>
+<script src="demo.js"></script>
+<script>
+pppr.start([{ id: "squat", title: "Squat" }, { id: "lunge", title: "Lunge" }, { id: "arms", title: "Raising both arms" }, { id: "kick", title: "Front kick" }]);
+pppr.startSimulator();
+document.getElementById("copy").onclick = async e => {
+  try { await navigator.clipboard.writeText(document.getElementById("bib").textContent); e.target.textContent = "Copied"; }
+  catch { getSelection().selectAllChildren(document.getElementById("bib")); e.target.textContent = "Selected, press Ctrl+C"; }
+};
+</script>
+</body>
+</html>
