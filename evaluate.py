@@ -1,147 +1,61 @@
-#!/usr/bin/env python3
-"""Evaluate an HPE checkpoint (within-dataset or cross-dataset).
+"""Test checkpoints on people who were not used in training.
 
-Usage (matches GitHub README)::
-
-    python evaluate.py \\
-        --model RETR \\
-        --dataset MMVR \\
-        --input_type pppr \\
-        --checkpoint checkpoints/retr_mmvr_pppr/best.pth
-
-    python evaluate.py \\
-        --model RETR \\
-        --train_dataset MMVR \\
-        --test_dataset XRF55 \\
-        --input_type pppr \\
-        --checkpoint checkpoints/retr_mmvr_pppr/best.pth \\
-        --cross_dataset
+    python evaluate.py --ckpt runs/pppr_seed0/last.pt [more checkpoints] [--split test] [--save predictions.npz]
 """
 
 from __future__ import annotations
 
 import argparse
-import json
-import sys
-from pathlib import Path
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
 
-ROOT = Path(__file__).resolve().parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from models import build_model, list_models
-from pppr.utils import majpe, pa_majpe, set_seed
-from train import PPPRTrainDataset, collate
+from datasets import Frames, simulated_spectrum, spectrum
+from datasets.mmradpose import to_complex
+from models import build, needs
+from pppr.metrics import METRICS, evaluate
+from pppr.radar import Radar
 
 
-def parse_args():
-    p = argparse.ArgumentParser(description="Evaluate HPE model")
-    p.add_argument("--model", type=str, default="RETR")
-    p.add_argument("--dataset", type=str, default="MMVR", help="Test dataset (within-dataset mode)")
-    p.add_argument("--train_dataset", type=str, default=None)
-    p.add_argument("--test_dataset", type=str, default=None)
-    p.add_argument(
-        "--input_type",
-        type=str,
-        default="pppr",
-        choices=["heatmap", "pc", "pppr", "pppr_heatmap", "pppr_pc"],
-    )
-    p.add_argument("--checkpoint", type=str, required=True)
-    p.add_argument("--data_root", type=str, default=None)
-    p.add_argument("--split", type=str, default="test")
-    p.add_argument("--batch_size", type=int, default=16)
-    p.add_argument("--cross_dataset", action="store_true")
-    p.add_argument("--device", type=str, default=None)
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--output", type=str, default=None, help="Optional JSON metrics path")
-    return p.parse_args()
-
-
-def main():
-    args = parse_args()
-    set_seed(args.seed)
-    device = torch.device(
-        args.device if args.device else ("cuda" if torch.cuda.is_available() else "cpu")
-    )
-
-    test_dataset = args.test_dataset or args.dataset
-    if args.cross_dataset:
-        if not args.test_dataset:
-            raise ValueError("--cross_dataset requires --test_dataset")
-        test_dataset = args.test_dataset
-        print(
-            f"[evaluate] cross-dataset: train={args.train_dataset or 'CKPT'} → test={test_dataset}"
-        )
-
-    data_root = Path(args.data_root or ROOT / "data" / f"{test_dataset}_pppr")
-    if not data_root.exists() or not any(data_root.rglob("*.npz")):
-        raise FileNotFoundError(
-            f"No prepared PPPR data at {data_root}. "
-            f"Run: python prepare_pppr.py --dataset {test_dataset} --synthetic"
-        )
-
-    # Prefer requested split; fall back to val/train
-    split = args.split
-    try:
-        ds = PPPRTrainDataset(str(data_root), split=split, input_type=args.input_type)
-    except FileNotFoundError:
-        for alt in ("val", "train"):
-            try:
-                ds = PPPRTrainDataset(str(data_root), split=alt, input_type=args.input_type)
-                split = alt
-                break
-            except FileNotFoundError:
-                continue
-        else:
-            raise
-
-    loader = DataLoader(ds, batch_size=args.batch_size, shuffle=False, collate_fn=collate)
-
-    ckpt = torch.load(args.checkpoint, map_location=device)
-    model_name = ckpt.get("model", args.model)
-    input_type = ckpt.get("input_type", args.input_type)
-    model = build_model(model_name, input_type=input_type).to(device)
-    model.load_state_dict(ckpt["state_dict"])
+@torch.no_grad()
+def test(model, frames: Frames, radar: Radar, name, batch_size=256):
+    """-> metrics (see pppr/metrics.py), poses [N, 26, 3] in mm."""
     model.eval()
+    poses, read = [], needs(name)[0]
+    for cubes, x, pose in frames.batches(batch_size, read, workers=2):
+        h = spectrum(to_complex(cubes), radar) if read else None
+        if name == "pppr-heatmap":
+            h = simulated_spectrum(x, radar)
+        with torch.autocast(frames.device.type, torch.bfloat16):
+            poses.append(model(h, x).float().cpu())
+    poses = torch.cat(poses).numpy()
+    return evaluate(poses, frames.pose.cpu().numpy(), frames.recording, frames.frame), poses
 
-    errs, pa_errs = [], []
-    with torch.no_grad():
-        for batch in loader:
-            batch_d = {
-                k: (v.to(device) if torch.is_tensor(v) else v) for k, v in batch.items()
-            }
-            pred = model(batch_d)
-            gt = batch_d["joints"]
-            for i in range(pred.shape[0]):
-                errs.append(majpe(pred[i].cpu().numpy(), gt[i].cpu().numpy()))
-                pa_errs.append(pa_majpe(pred[i].cpu().numpy(), gt[i].cpu().numpy()))
 
-    metrics = {
-        "model": model_name,
-        "input_type": input_type,
-        "test_dataset": test_dataset,
-        "split": split,
-        "n_frames": len(errs),
-        "MAJPE": float(np.mean(errs)),
-        "PA-MAJPE": float(np.mean(pa_errs)),
-        "checkpoint": str(args.checkpoint),
-        "cross_dataset": bool(args.cross_dataset),
-    }
-    print(
-        f"[evaluate] {model_name} / {input_type} on {test_dataset} ({split}, n={metrics['n_frames']})"
-    )
-    print(f"  MAJPE    = {metrics['MAJPE']:.2f} mm")
-    print(f"  PA-MAJPE = {metrics['PA-MAJPE']:.2f} mm")
-
-    out = args.output or str(Path(args.checkpoint).with_suffix(".eval.json"))
-    with open(out, "w", encoding="utf-8") as f:
-        json.dump(metrics, f, indent=2)
-    print(f"[evaluate] wrote {out}")
+def load(path, device):
+    """-> model, name of its input, configuration."""
+    s = torch.load(path, map_location="cpu", weights_only=True)
+    model = build(s["input"])
+    model.load_state_dict(s["model"])
+    return model.to(device).eval(), s["input"], s["cfg"]
 
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--ckpt", required=True, nargs="+")
+    ap.add_argument("--split", default="test", choices=["val", "test"])
+    ap.add_argument("--root", help="prepared data, if not where the checkpoint was trained")
+    ap.add_argument("--save", help="write the poses of all checkpoints to this .npz file")
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    a = ap.parse_args()
+    saved = {}
+    for path in a.ckpt:
+        model, name, cfg = load(path, a.device)
+        d = cfg["data"]
+        root = a.root or d["root"]
+        table = (f"{a.root}/pppr.npy" if a.root else d["pppr"]) if needs(name)[1] else None
+        frames = Frames(root, a.split, d["val_people"], d["test_people"], table, a.device)
+        m, saved[path] = test(model, frames, Radar(**cfg["radar"]), name)
+        print(f"{path} ({name}, {a.split})\n  " + "  ".join(f"{k} {m[k]:.2f}" for k in METRICS), flush=True)
+    if a.save:
+        np.savez_compressed(a.save, **{k: v.astype(np.float32) for k, v in saved.items()})

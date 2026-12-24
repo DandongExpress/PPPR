@@ -1,0 +1,77 @@
+{
+ "url": "https://github.com/DandongExpress/PPPR/releases/download/v2.0",
+ "files": [
+  {
+   "input": "heatmap",
+   "seed": 0,
+   "name": "PULSE-heatmap_mmRadPose_26j_test-p1p2p12_ep20_seed0.pt",
+   "sha256": "67bf2bb3759363a7fd50ef9d78115ab693482c1efc0e7a9e719fa103043a8f42"
+  },
+  {
+   "input": "heatmap",
+   "seed": 1,
+   "name": "PULSE-heatmap_mmRadPose_26j_test-p1p2p12_ep20_seed1.pt",
+   "sha256": "e4aefd24b2720ad8214160f40830c5818f7a79392d0ee559b41c8481f1817ac5"
+  },
+  {
+   "input": "heatmap",
+   "seed": 2,
+   "name": "PULSE-heatmap_mmRadPose_26j_test-p1p2p12_ep20_seed2.pt",
+   "sha256": "4990879fbda6deed8181b2fe3d8a7866deee7b0ac41f594aefddc9c36ad324f1"
+  },
+  {
+   "input": "pppr",
+   "seed": 0,
+   "name": "PULSE-PPPR_mmRadPose_26j_test-p1p2p12_ep20_seed0.pt",
+   "sha256": "3ebbaf69047698a64ef15bc7c6fe1c0af16ed30b8d25207874eb9ee9e7b664ae"
+  },
+  {
+   "input": "pppr",
+   "seed": 1,
+   "name": "PULSE-PPPR_mmRadPose_26j_test-p1p2p12_ep20_seed1.pt",
+   "sha256": "d898628665c6a335da30c462272f76dfea24083abec4bb878598a4c5cab50e6e"
+  },
+  {
+   "input": "pppr",
+   "seed": 2,
+   "name": "PULSE-PPPR_mmRadPose_26j_test-p1p2p12_ep20_seed2.pt",
+   "sha256": "76ebaf51716360e475b015e5444817d013772e8d11c9ba1f8b935740f40b9013"
+  },
+  {
+   "input": "pppr-heatmap",
+   "seed": 0,
+   "name": "PULSE-PPPR-Heatmap_mmRadPose_26j_test-p1p2p12_ep20_seed0.pt",
+   "sha256": "1cd65509337484fc94d075f4d020e82f2039e758e65137cd9a04366dff93729d"
+  },
+  {
+   "input": "pppr-heatmap",
+   "seed": 1,
+   "name": "PULSE-PPPR-Heatmap_mmRadPose_26j_test-p1p2p12_ep20_seed1.pt",
+   "sha256": "7926041a3231f6a84923e3d7dbbc2d242025bc441ff27bba1bb82431fc301793"
+  },
+  {
+   "input": "pppr-heatmap",
+   "seed": 2,
+   "name": "PULSE-PPPR-Heatmap_mmRadPose_26j_test-p1p2p12_ep20_seed2.pt",
+   "sha256": "f816c284c4329fb3641d0528153ba8066945471888f587d001741a45fb93564b"
+  },
+  {
+   "input": "heatmap+pppr",
+   "seed": 0,
+   "name": "PULSE-heatmap-PPPR_mmRadPose_26j_test-p1p2p12_ep20_seed0.pt",
+   "sha256": "31375406dbf3e94bf3dbb1b71d443a63a0b762d60f474949da4fd4a18e5be068"
+  },
+  {
+   "input": "heatmap+pppr",
+   "seed": 1,
+   "name": "PULSE-heatmap-PPPR_mmRadPose_26j_test-p1p2p12_ep20_seed1.pt",
+   "sha256": "e8fa4d73de0b2eaf62f9d28ecceb9fb2d745fa2a3ec3eea9e4c6505f6f785e39"
+  },
+  {
+   "input": "heatmap+pppr",
+   "seed": 2,
+   "name": "PULSE-heatmap-PPPR_mmRadPose_26j_test-p1p2p12_ep20_seed2.pt",
+   "sha256": "5853a0c9af853d0a6c9836cc4451ff0645033244f1c03f75c71a177db52e7f14"
+  }
+ ]
+}

@@ -1,17 +1,9 @@
-"""PPPR: Person Parametric Physics-informed Representation for mmWave HPE."""
+"""PPPR: Person Parametric Physics-informed Representation for mmWave-based human pose estimation."""
 
-from .representation import JointGaussian, PPPRInstance, pack_pppr, unpack_pppr
-from .mhp import MHPOptimizer, optimize_frame
-from .reconstruction import pppr_to_heatmap, pppr_to_pointcloud
+from .mhp import MHP, MHPConfig
+from .radar import Radar
+from .representation import PPPR
+from .skeleton import SkeletonPrior
 
-__version__ = "1.0.0"
-__all__ = [
-    "JointGaussian",
-    "PPPRInstance",
-    "pack_pppr",
-    "unpack_pppr",
-    "MHPOptimizer",
-    "optimize_frame",
-    "pppr_to_heatmap",
-    "pppr_to_pointcloud",
-]
+__version__ = "2.0.0"
+__all__ = ["MHP", "MHPConfig", "PPPR", "Radar", "SkeletonPrior"]

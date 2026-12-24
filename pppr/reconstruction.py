@@ -1,97 +1,54 @@
-"""Convert optimized PPPR back to Heatmap / Point Cloud (Fig. 1)."""
+"""PPPR back to the usual radar formats, for networks that cannot read joint parameters (Fig. 1)."""
 
 from __future__ import annotations
 
-from typing import Optional, Tuple, Union
+import math
 
-import numpy as np
 import torch
 
-from .config import RadarConfig
-from .radar_simulation import RadarSimulator
-from .representation import PPPRInstance
+from .radar import Radar
+from .radar_simulation import simulate
+from .representation import PPPR
 
 
-def pppr_to_heatmap(
-    instance: Union[PPPRInstance, list],
-    radar: RadarConfig,
-    device: Optional[torch.device] = None,
-) -> torch.Tensor:
-    """Reproject PPPR parameters to a synthetic Heatmap (PPPR-Heatmap)."""
-    device = device or next(
-        (j.position.device for inst in (instance if isinstance(instance, list) else [instance]) for j in inst.joints),
-        torch.device("cpu"),
-    )
-    sim = RadarSimulator(radar, device=device)
-    if isinstance(instance, list):
-        return sim.simulate_multi(instance)
-    return sim.simulate(instance)
+@torch.no_grad()
+def to_heatmap(theta: PPPR, radar: Radar):
+    """PPPR-Heatmap: power as the given radar would measure it, [N, bands, range, azimuth beams, elevation beams]."""
+    return simulate(theta, radar)
 
 
-def pppr_to_pointcloud(
-    instance: Union[PPPRInstance, list],
-    radar: RadarConfig,
-    max_points: int = 512,
-    tau_pct: float = 10.0,
-    device: Optional[torch.device] = None,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """PPPR-Heatmap → Point Cloud via percentile thresholding (PPPR-PC).
+def _between_beams(before, peak, after):
+    """Offset of the maximum of a parabola through three log powers, in beams."""
+    curve = before - 2 * peak + after
+    return (0.5 * (before - after) / torch.where(curve.abs() < 1e-6, -torch.ones_like(curve), curve)).clamp(-0.5, 0.5)
 
-    Returns:
-        points: [N, 3] Cartesian coordinates
-        intensities: [N]
+
+@torch.no_grad()
+def point_cloud(power, radar: Radar, dynamic_range=15.0, max_points=64):
+    """Heatmap power [N, bands, range, beams, beams], measured or simulated -> list of point clouds [n, 5]: x, y, z (m), radial velocity
+    (m/s), power (dB below the strongest point).
+
+    Every range-Doppler cell within ``dynamic_range`` dB of the strongest one gives one point, in the direction of its strongest beam.
     """
-    heatmap = pppr_to_heatmap(instance, radar, device=device)
-    h = heatmap.detach().cpu().numpy()
-    flat = h.reshape(-1)
-    thr = np.percentile(flat, 100.0 - tau_pct)
-    mask = h >= thr
-    coords = np.argwhere(mask)
-    if len(coords) == 0:
-        return np.zeros((0, 3), np.float32), np.zeros((0,), np.float32)
-
-    intensities = h[mask]
-    order = np.argsort(-intensities)[:max_points]
-    coords = coords[order]
-    intensities = intensities[order]
-
-    points = []
-    for r_idx, a_idx in coords:
-        r = (r_idx / max(radar.range_bins - 1, 1)) * radar.max_range
-        theta = ((a_idx / max(radar.angle_bins - 1, 1)) - 0.5) * np.deg2rad(radar.fov_h_deg)
-        x = r * np.cos(theta)
-        y = r * np.sin(theta)
-        z = 0.0
-        points.append([x, y, z])
-    return np.asarray(points, dtype=np.float32), intensities.astype(np.float32)
+    n, bands, ranges, beams, _ = power.shape
+    flat = power.clamp(min=1e-30).log().flatten(3)
+    level, best = flat.max(-1)  # [N, bands, range]
+    a, e = best // beams, best % beams
+    at = lambda i, j: flat.gather(-1, ((i % beams) * beams + j % beams)[..., None])[..., 0]  # the beams are periodic
+    side = (a + _between_beams(at(a - 1, e), level, at(a + 1, e)) - beams // 2) * 2 / beams
+    up = (e + _between_beams(at(a, e - 1), level, at(a, e + 1)) - beams // 2) * 2 / beams
+    r = torch.arange(ranges, device=power.device) * radar.range_resolution
+    forward = (1 - side**2 - up**2).clamp(min=0).sqrt()
+    velocity = radar.band_velocity(power.device)[0][None, :, None].expand_as(level)
+    db = (level - level.flatten(1).amax(1)[:, None, None]) * 10 / math.log(10)
+    points = torch.stack([r * forward, r * side, r * up, velocity, db], -1).flatten(1, 2)
+    clouds = []
+    for p in points:
+        p = p[p[:, 4].argsort(descending=True)[:max_points]]
+        clouds.append(p[p[:, 4] > -dynamic_range])
+    return clouds
 
 
-def heatmap_to_pointcloud(
-    heatmap: Union[np.ndarray, torch.Tensor],
-    radar: RadarConfig,
-    max_points: int = 512,
-    tau_pct: float = 10.0,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """CFAR-style percentile extraction from a raw Heatmap → PC."""
-    if isinstance(heatmap, torch.Tensor):
-        h = heatmap.detach().cpu().numpy()
-    else:
-        h = np.asarray(heatmap)
-    if h.ndim == 3:
-        h = h.max(axis=-1)
-    flat = h.reshape(-1)
-    thr = np.percentile(flat, 100.0 - tau_pct)
-    mask = h >= thr
-    coords = np.argwhere(mask)
-    if len(coords) == 0:
-        return np.zeros((0, 3), np.float32), np.zeros((0,), np.float32)
-    intensities = h[mask]
-    order = np.argsort(-intensities)[:max_points]
-    coords = coords[order]
-    intensities = intensities[order]
-    points = []
-    for r_idx, a_idx in coords:
-        r = (r_idx / max(h.shape[0] - 1, 1)) * radar.max_range
-        theta = ((a_idx / max(h.shape[1] - 1, 1)) - 0.5) * np.deg2rad(radar.fov_h_deg)
-        points.append([r * np.cos(theta), r * np.sin(theta), 0.0])
-    return np.asarray(points, dtype=np.float32), intensities.astype(np.float32)
+def to_point_cloud(theta: PPPR, radar: Radar, **options):
+    """PPPR-PC: point cloud of the simulated heatmap."""
+    return point_cloud(simulate(theta, radar), radar, **options)

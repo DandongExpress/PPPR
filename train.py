@@ -1,290 +1,168 @@
-#!/usr/bin/env python3
-"""Train an HPE model with Heatmap / PC / PPPR inputs.
+"""Train a pose network on mmRadPose with one of the inputs in models/__init__.py.
 
-Usage (matches GitHub README)::
+    python train.py --input pppr --seed 0 --out runs/pppr_seed0
 
-    python train.py \\
-        --model RETR \\
-        --dataset MMVR \\
-        --input_type pppr \\
-        --data_root data/MMVR_pppr \\
-        --output_dir checkpoints/retr_mmvr_pppr
+Every input is trained in the same way; only the input differs. Running the command again resumes from <out>/last.pt. The person in
+``val_people`` is only used to report progress, the weights after the last epoch are kept. The test people are not read, see evaluate.py.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import sys
-from pathlib import Path
-from typing import Any, Dict
+import time
 
 import numpy as np
 import torch
-import torch.nn.functional as F
-from torch.utils.data import DataLoader, Dataset
-from tqdm import tqdm
+import yaml
 
-ROOT = Path(__file__).resolve().parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from models import build_model, list_models
-from pppr.skeleton import NUM_JOINTS
-from pppr.utils import ensure_dir, majpe, pa_majpe, set_seed
-
-
-class PPPRTrainDataset(Dataset):
-    """Load prepared PPPR NPZ frames written by ``prepare_pppr.py``."""
-
-    def __init__(self, root: str, split: str = "train", input_type: str = "pppr"):
-        self.root = Path(root)
-        self.split = split
-        self.input_type = input_type.lower()
-        split_dir = self.root / split
-        search = split_dir if split_dir.exists() else self.root
-        self.files = sorted(search.rglob("*.npz"))
-        if len(self.files) == 0:
-            raise FileNotFoundError(
-                f"No NPZ files under {search}. Run prepare_pppr.py first "
-                f"(or pass --synthetic to train.py)."
-            )
-
-    def __len__(self):
-        return len(self.files)
-
-    def __getitem__(self, idx: int) -> Dict[str, Any]:
-        data = np.load(self.files[idx], allow_pickle=True)
-        joints = np.asarray(data["joints"], dtype=np.float32)
-        if joints.ndim == 3:
-            joints = joints[0]  # take first person for single-person training
-        sample: Dict[str, Any] = {
-            "joints": torch.from_numpy(joints),
-            "id": self.files[idx].stem,
-        }
-        t = self.input_type
-        if t == "pppr":
-            pppr = np.asarray(data["pppr"], dtype=np.float32)
-            if pppr.ndim == 2:
-                pppr = pppr[0]
-            sample["pppr"] = torch.from_numpy(pppr.reshape(-1))
-        elif t in ("heatmap", "pppr_heatmap"):
-            key = "pppr_heatmap" if t == "pppr_heatmap" and "pppr_heatmap" in data.files else "heatmap"
-            hm = np.asarray(data[key], dtype=np.float32)
-            if hm.ndim == 3:
-                hm = hm.max(axis=-1)
-            sample["heatmap"] = torch.from_numpy(hm)
-            if "pppr_heatmap" in data.files:
-                ph = np.asarray(data["pppr_heatmap"], dtype=np.float32)
-                if ph.ndim == 3:
-                    ph = ph.max(axis=-1)
-                sample["pppr_heatmap"] = torch.from_numpy(ph)
-        elif t in ("pc", "pppr_pc"):
-            key = "pppr_pc" if t == "pppr_pc" and "pppr_pc" in data.files else "pc"
-            pts = np.asarray(data[key], dtype=np.float32)
-            sample["pc"] = torch.from_numpy(self._pad_pc(pts))
-            if "pppr_pc" in data.files:
-                sample["pppr_pc"] = torch.from_numpy(self._pad_pc(np.asarray(data["pppr_pc"], dtype=np.float32)))
-        else:
-            raise ValueError(f"Unsupported input_type: {t}")
-        return sample
-
-    @staticmethod
-    def _pad_pc(pts: np.ndarray, n: int = 256) -> np.ndarray:
-        if pts.ndim != 2 or pts.shape[-1] < 3:
-            return np.zeros((n, 3), dtype=np.float32)
-        pts = pts[:, :3]
-        if len(pts) >= n:
-            return pts[:n]
-        pad = np.zeros((n - len(pts), 3), dtype=np.float32)
-        return np.concatenate([pts, pad], axis=0)
+from datasets import Frames, shift_range, simulated_spectrum, spectrum
+from datasets.mmradpose import RANGE_CELLS, to_complex
+from evaluate import test
+from models import INPUTS, build, needs
+from models.pulse import Drop
+from pppr.metrics import METRICS
+from pppr.perturbation import channel_errors, move_away
+from pppr.radar import Radar
+from prepare_pppr import perturbed_file
 
 
-def collate(batch):
-    out: Dict[str, Any] = {"ids": [b["id"] for b in batch]}
-    out["joints"] = torch.stack([b["joints"] for b in batch])
-    for key in ("pppr", "heatmap", "pppr_heatmap", "pc", "pppr_pc"):
-        if key in batch[0]:
-            if key in ("heatmap", "pppr_heatmap"):
-                # Pad to common spatial size
-                max_r = max(b[key].shape[0] for b in batch)
-                max_a = max(b[key].shape[1] for b in batch)
-                canvases = []
-                for b in batch:
-                    h = b[key]
-                    c = torch.zeros(max_r, max_a)
-                    c[: h.shape[0], : h.shape[1]] = h
-                    canvases.append(c)
-                out[key] = torch.stack(canvases)
-            else:
-                out[key] = torch.stack([b[key] for b in batch])
-    return out
+def load_config(path, overrides=()):
+    """YAML file plus ``section.key=value`` overrides."""
+    with open(path, encoding="utf8") as f:
+        cfg = yaml.safe_load(f)
+    for item in overrides:
+        key, value = item.split("=", 1)
+        section, name = key.split(".")
+        if name not in cfg[section]:
+            sys.exit(f"unknown option {key}")
+        cfg[section][name] = yaml.safe_load(value)
+    return cfg
 
 
-def parse_args():
-    p = argparse.ArgumentParser(description="Train HPE model on PPPR / Heatmap / PC")
-    p.add_argument("--model", type=str, default="RETR", choices=list_models() + [m.upper() for m in list_models()])
-    p.add_argument("--dataset", type=str, default="MMVR")
-    p.add_argument(
-        "--input_type",
-        type=str,
-        default="pppr",
-        choices=["heatmap", "pc", "pppr", "pppr_heatmap", "pppr_pc"],
-    )
-    p.add_argument("--data_root", type=str, default=None)
-    p.add_argument("--output_dir", type=str, default=None)
-    p.add_argument("--epochs", type=int, default=50)
-    p.add_argument("--batch_size", type=int, default=16)
-    p.add_argument("--lr", type=float, default=1e-4)
-    p.add_argument("--patience", type=int, default=20)
-    p.add_argument("--num_workers", type=int, default=0)
-    p.add_argument("--device", type=str, default=None)
-    p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--synthetic", action="store_true", help="Auto-run prepare_pppr if data missing")
-    p.add_argument("--max_train", type=int, default=None)
-    return p.parse_args()
+def learning_rate(step, maximum, total, warm_up=0.1):
+    """One-cycle schedule: cosine from maximum/25 up during the first tenth, then cosine down to almost zero."""
+
+    def cosine(a, b, t):
+        return b + (a - b) * (1 + math.cos(math.pi * t)) / 2
+
+    up = max(1.0, warm_up * total - 1)
+    if step <= up:
+        return cosine(maximum / 25, maximum, step / up)
+    return cosine(maximum, maximum / 25e4, min(1.0, (step - up) / (total - 1 - up)))
 
 
-def maybe_prepare_synthetic(args, data_root: Path):
-    if data_root.exists() and any(data_root.rglob("*.npz")):
-        return
-    if not args.synthetic:
-        print(
-            f"[train] No data at {data_root}. Re-run with --synthetic "
-            f"or run prepare_pppr.py first."
-        )
-        sys.exit(1)
-    print("[train] Preparing synthetic PPPR data …")
-    import subprocess
-
-    cmd = [
-        sys.executable,
-        str(ROOT / "prepare_pppr.py"),
-        "--dataset",
-        args.dataset,
-        "--output_root",
-        str(data_root),
-        "--synthetic",
-        "--synthetic_size",
-        "48",
-        "--n_iter",
-        "30",
-        "--split",
-        "all",
-    ]
-    subprocess.check_call(cmd, cwd=str(ROOT))
+def distance(a, b):
+    """Mean over the joints of the Euclidean distance in mm."""
+    return (a - b).norm(dim=-1).mean()
 
 
-def evaluate_loader(model, loader, device):
-    model.eval()
-    errs, pa_errs = [], []
-    with torch.no_grad():
-        for batch in loader:
-            batch_d = {
-                k: (v.to(device) if torch.is_tensor(v) else v) for k, v in batch.items()
-            }
-            pred = model(batch_d)
-            gt = batch_d["joints"]
-            for i in range(pred.shape[0]):
-                p = pred[i].cpu().numpy()
-                g = gt[i].cpu().numpy()
-                errs.append(majpe(p, g))
-                pa_errs.append(pa_majpe(p, g))
-    return float(np.mean(errs)), float(np.mean(pa_errs))
+def save(obj, path):
+    torch.save(obj, path + ".tmp")
+    os.replace(path + ".tmp", path)
 
 
-def main():
-    args = parse_args()
-    set_seed(args.seed)
-    device = torch.device(
-        args.device if args.device else ("cuda" if torch.cuda.is_available() else "cpu")
-    )
+def open_frames(cfg, split, name, device):
+    d = cfg["data"]
+    return Frames(d["root"], split, d["val_people"], d["test_people"], d["pppr"] if needs(name)[1] else None, device)
 
-    data_root = Path(args.data_root or ROOT / "data" / f"{args.dataset}_pppr")
-    output_dir = ensure_dir(
-        args.output_dir or ROOT / "checkpoints" / f"{args.model.lower()}_{args.dataset.lower()}_{args.input_type}"
-    )
-    maybe_prepare_synthetic(args, data_root)
 
-    train_set = PPPRTrainDataset(str(data_root), split="train", input_type=args.input_type)
-    # Fall back: use train as val if val missing
-    try:
-        val_set = PPPRTrainDataset(str(data_root), split="val", input_type=args.input_type)
-    except FileNotFoundError:
-        val_set = train_set
+def train(cfg, name, seed, out, device="cuda", on_step=None, on_epoch=None):
+    """``on_step(epoch, step, steps, loss)`` and ``on_epoch(row)``: optional hooks to follow the training."""
+    T, radar, last = cfg["train"], Radar(**cfg["radar"]), os.path.join(out, "last.pt")
+    os.makedirs(out, exist_ok=True)
+    device, read = torch.device(device), needs(name)[0]
+    torch.manual_seed(seed)
+    torch.set_float32_matmul_precision("high")
+    torch.backends.cudnn.benchmark = True
 
-    if args.max_train:
-        train_set.files = train_set.files[: args.max_train]
+    data, val = (open_frames(cfg, s, name, device) for s in ("train", "val"))
+    versions = None
+    if data.pppr is not None and cfg["perturbation"]["versions"]:
+        versions = torch.from_numpy(np.load(perturbed_file(cfg))).to(device)
+    model = build(name).to(device)
+    model.set_pose_stats(data.pose.mean(0), data.pose.std(0) + 1e-3)
+    if hasattr(model, "tokens") and data.pppr is not None:
+        model.tokens.set_stats(data.pppr.mean(0), data.pppr.std(0) + 1e-3)
+    for m in model.modules():
+        if isinstance(m, Drop):
+            m.pair = True  # frames t and t-1 share the dropout mask
+    step_model = torch.compile(model) if T["compile"] else model  # the same weights
+    adamw = torch.optim.AdamW(model.parameters(), lr=T["lr"], weight_decay=T["weight_decay"], fused=device.type == "cuda")
+    cell = radar.range_bins * radar.range_resolution / RANGE_CELLS  # m
+    steps, first, history = len(data) // T["batch_size"], 1, []
 
-    train_loader = DataLoader(
-        train_set,
-        batch_size=args.batch_size,
-        shuffle=True,
-        num_workers=args.num_workers,
-        collate_fn=collate,
-    )
-    val_loader = DataLoader(
-        val_set,
-        batch_size=args.batch_size,
-        shuffle=False,
-        num_workers=args.num_workers,
-        collate_fn=collate,
-    )
+    if os.path.exists(last):
+        s = torch.load(last, map_location=device, weights_only=True)
+        if (s["input"], s["seed"]) != (name, seed) or s["cfg"]["train"] != T or any(s["cfg"][k] != cfg[k] for k in ("mhp", "perturbation")):
+            sys.exit(f"{last} was trained with other settings; use another --out")
+        model.load_state_dict(s["model"])
+        first, history = s["epoch"] + 1, s["history"]
+        if first <= T["epochs"]:
+            adamw.load_state_dict(s["optimizer"])
+            torch.set_rng_state(s["rng"].cpu())
+            if device.type == "cuda":
+                torch.cuda.set_rng_state(s["cuda_rng"].cpu())
 
-    model = build_model(args.model, input_type=args.input_type).to(device)
-    optim = torch.optim.Adam(model.parameters(), lr=args.lr)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optim, T_max=args.epochs)
-
-    best = float("inf")
-    patience_left = args.patience
-    history = []
-
-    print(f"[train] model={args.model} input={args.input_type} device={device}")
-    print(f"[train] train={len(train_set)} val={len(val_set)} → {output_dir}")
-
-    for epoch in range(1, args.epochs + 1):
+    parameters = sum(p.numel() for p in model.parameters()) / 1e6
+    print(f"{out}: input {name}, {parameters:.1f} M parameters, {len(data)} training and {len(val)} validation frames", flush=True)
+    for epoch in range(first, T["epochs"] + 1):
         model.train()
-        losses = []
-        for batch in tqdm(train_loader, desc=f"epoch {epoch}/{args.epochs}", leave=False):
-            batch_d = {
-                k: (v.to(device) if torch.is_tensor(v) else v) for k, v in batch.items()
-            }
-            pred = model(batch_d)
-            loss = F.mse_loss(pred, batch_d["joints"])
-            optim.zero_grad()
+        t0, summed = time.time(), torch.zeros((), device=device)
+        batches = data.batches(T["batch_size"], read, (seed, epoch), pairs=True, workers=T["workers"], versions=versions, clean=cfg["perturbation"]["clean"])
+        for i, (cubes, x, pose) in enumerate(batches):
+            for group in adamw.param_groups:
+                group["lr"] = learning_rate((epoch - 1) * steps + i, T["lr"], steps * T["epochs"])
+            h = None
+            shift = torch.randint(-T["range_shift"], T["range_shift"] + 1, (len(pose) // 2,), device=device).repeat(2)
+            if x is not None:
+                x = move_away(x, shift * cell)
+            if read:
+                z = to_complex(cubes)
+                if T["channel_noise"]:
+                    z = channel_errors(z, T["channel_noise"], repeat=2)
+                h = shift_range(spectrum(z, radar), shift)
+            if name == "pppr-heatmap":
+                h = simulated_spectrum(x, radar)
+            with torch.autocast(device.type, torch.bfloat16):
+                pred = step_model(h, x)
+            position = distance(pred, pose)
+            (now, before), (true_now, true_before) = pred.chunk(2), pose.chunk(2)
+            loss = position + T["velocity"] * distance(now - before, true_now - true_before)
+            adamw.zero_grad(set_to_none=True)
             loss.backward()
-            optim.step()
-            losses.append(float(loss.detach().cpu()))
-        scheduler.step()
-
-        maj, pa = evaluate_loader(model, val_loader, device)
-        row = {"epoch": epoch, "loss": float(np.mean(losses)), "majpe": maj, "pa_majpe": pa}
+            torch.nn.utils.clip_grad_norm_(model.parameters(), T["grad_clip"])
+            adamw.step()
+            summed += position.detach()
+            if on_step and (i + 1) % 100 == 0:
+                on_step(epoch, i + 1, steps, position.item())
+        m, _ = test(model, val, radar, name)
+        row = {"epoch": epoch, "train_MAJPE": summed.item() / steps, **m, "seconds": time.time() - t0}
+        if not math.isfinite(row["train_MAJPE"]):
+            sys.exit("the loss is not finite")
         history.append(row)
-        print(f"  epoch {epoch}: loss={row['loss']:.4f} MAJPE={maj:.2f} PA-MAJPE={pa:.2f}")
-
-        ckpt = {
-            "model": args.model,
-            "input_type": args.input_type,
-            "dataset": args.dataset,
-            "epoch": epoch,
-            "state_dict": model.state_dict(),
-            "metrics": row,
-        }
-        torch.save(ckpt, output_dir / "last.pth")
-        if maj < best:
-            best = maj
-            patience_left = args.patience
-            torch.save(ckpt, output_dir / "best.pth")
-        else:
-            patience_left -= 1
-            if patience_left <= 0:
-                print("[train] early stopping")
-                break
-
-    with open(output_dir / "history.json", "w", encoding="utf-8") as f:
-        json.dump(history, f, indent=2)
-    print(f"[train] best MAJPE={best:.2f} mm  checkpoint={output_dir / 'best.pth'}")
+        state = {"input": name, "seed": seed, "model": model.state_dict(), "cfg": cfg, "epoch": epoch, "history": history}
+        state |= {"optimizer": adamw.state_dict(), "rng": torch.get_rng_state()}
+        save({**state, "cuda_rng": torch.cuda.get_rng_state() if device.type == "cuda" else None}, last)
+        with open(os.path.join(out, "history.json"), "w") as f:
+            json.dump(history, f, indent=1)
+        scores = " ".join(f"{k} {m[k]:.2f}" for k in METRICS)
+        print(f"epoch {epoch}/{T['epochs']}: training error {row['train_MAJPE']:.1f} mm | validation {scores} | {row['seconds']:.0f} s", flush=True)
+        if on_epoch:
+            on_epoch(row)
+    return last
 
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--input", required=True, choices=INPUTS)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--config", default="configs/mmradpose.yaml")
+    ap.add_argument("--set", nargs="*", default=[], metavar="section.key=value")
+    ap.add_argument("--device", default="cuda")
+    a = ap.parse_args()
+    train(load_config(a.config, a.set), a.input, a.seed, a.out, a.device)

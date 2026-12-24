@@ -1,239 +1,107 @@
-"""MmWave Human Parameterization (MHP) pipeline (Sec. 4, Fig. 3)."""
+"""mmWave Human Parameterization (MHP): radar cube of a frame -> PPPR, by optimisation under two constraints (Sec. 4).
+
+    initialisation -> simulated heatmap -> w_em * L_EM + w_kine * L_kine -> Adam, 100 steps
+
+Every frame starts from its own radar data; nothing is passed on from the frame before. The two heatmaps are compared where a person can
+stand (``Radar.body_ranges``).
+"""
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-import numpy as np
 import torch
+import torch.nn.functional as F
 
-from .config import OptimConfig, RadarConfig
-from .initialization import Initializer, map_peaks_to_joints
-from .losses import (
-    electromagnetic_loss,
-    kinematic_loss,
-    kinematic_loss_multi,
-    total_loss,
-)
-from .multi_person import PersonCounter
-from .radar_simulation import RadarSimulator
-from .representation import PPPRInstance, pack_pppr
-from .skeleton import NUM_JOINTS, t_pose_positions
+from .initialization import initialize
+from .losses import electromagnetic_loss, iou, kinematic_loss, strongest
+from .perturbation import perturb
+from .radar import Radar, heatmap, remove_static
+from .radar_simulation import doppler_response, simulate
+from .representation import PPPR
+from .skeleton import SkeletonPrior
 
 
 @dataclass
-class MHPResult:
-    instances: List[PPPRInstance]
-    h_sim: torch.Tensor
-    losses: Dict[str, float] = field(default_factory=dict)
-    n_person: int = 1
-    converged: bool = False
+class MHPConfig:
+    steps: int = 100
+    lr: float = 1e-4  # p, s, q, v
+    lr_em: float = 1e-2  # beta and omega, which are logarithms and need larger steps
+    w_em: float = 0.5
+    w_kine: float = 0.5
+    tau: float = 0.1  # fraction of the cells in the mask
+    amplitude: float = 0.5
+    temperature: float = 0.5
+    bone_tolerance: float = 0.05  # m
+    max_angle: float = 170.0  # degrees
+    initialization: dict = field(default_factory=dict)  # options of ``initialize``
 
-    def packed(self) -> List[torch.Tensor]:
-        return [pack_pppr(inst).detach().cpu() for inst in self.instances]
 
-    def positions(self) -> List[np.ndarray]:
-        return [inst.positions.detach().cpu().numpy() for inst in self.instances]
+class MHP:
+    """``compile``: use torch.compile for the optimisation steps; it pays off for many frames."""
 
+    def __init__(self, radar: Radar, prior: SkeletonPrior, config: MHPConfig | None = None, compile=False):
+        self.radar, self.prior, self.config = radar, prior, config or MHPConfig()
+        if compile:
+            warnings.filterwarnings("ignore", message="Torchinductor does not support code generation for complex operators")
+        self.objective = torch.compile(self.loss) if compile else self.loss
 
-class MHPOptimizer:
-    """Full MHP: Initialization → Radar Simulation → Dual-Constraint Optimization."""
+    def assemble(self, free, power):
+        """Free variables of the optimisation -> PPPR. beta is the logit of the share of the reflected power, omega is relative to the
+        spectrum that follows from the velocity."""
+        beta = F.logsigmoid(free["beta"]) + power
+        omega = torch.log_softmax(free["omega"] + doppler_response(free["v"], free["p"], self.radar), -1) + beta[..., None]
+        return PPPR(free["p"], free["s"].abs(), F.normalize(free["q"], dim=-1), free["v"], beta, omega)
 
-    def __init__(
-        self,
-        radar: RadarConfig,
-        optim: Optional[OptimConfig] = None,
-        device: Optional[torch.device] = None,
-        multi_person: bool = False,
-    ):
-        self.radar = radar
-        self.optim = optim or OptimConfig()
-        self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.multi_person = multi_person
-        self.initializer = Initializer(radar)
-        self.simulator = RadarSimulator(radar, device=self.device)
-        self.counter = PersonCounter(radar, device=self.device) if multi_person else None
+    def loss(self, free, measured, mask, bones):
+        """w_em * L_EM + w_kine * L_kine, summed over the frames, which are independent of each other."""
+        c = self.config
+        simulated = simulate(self.assemble(free, 0.0), self.radar, self.radar.body_ranges) + 1e-9
+        em = electromagnetic_loss(simulated, measured, mask, c.tau, c.temperature, c.amplitude)
+        kine = kinematic_loss(free["p"], free["v"], bones, c.bone_tolerance, c.max_angle)
+        return (c.w_em * em + c.w_kine * kine).sum()
 
-    def _prepare_heatmap(self, heatmap: Union[np.ndarray, torch.Tensor]) -> torch.Tensor:
-        if isinstance(heatmap, np.ndarray):
-            h = torch.from_numpy(np.nan_to_num(heatmap.astype(np.float32)))
-        else:
-            h = heatmap.float()
-        if h.ndim == 3:
-            h = h.max(dim=-1).values
-        return h.to(self.device)
+    def __call__(self, z, report=False, perturbation=0.0, generator=None):
+        """z: complex range-Doppler cubes [N, antennas, range, Doppler] -> PPPR of every frame.
 
-    def _init_instances(
-        self,
-        heatmap_np: np.ndarray,
-        doppler_volume: Optional[np.ndarray],
-        n_person: int,
-        clusters: Optional[List[np.ndarray]],
-        warm_start: Optional[List[PPPRInstance]],
-    ) -> List[PPPRInstance]:
-        if warm_start is not None and len(warm_start) == n_person:
-            # Online warm-start (Sec. 5.5.3 / Appendix A.5)
-            instances = []
-            for ws in warm_start:
-                inst = PPPRInstance(
-                    positions=ws.positions.detach().clone(),
-                    velocities=ws.velocities.detach().clone(),
-                    n_doppler=ws.joints[0].omega.numel(),
-                    device=self.device,
-                )
-                instances.append(inst)
-            return instances
+        ``perturbation``: size of the random changes for training data, see perturbation.py; 0 for none.
 
-        instances: List[PPPRInstance] = []
-        if n_person == 1 or not clusters:
-            pos, vel = self.initializer(heatmap_np, doppler_volume)
-            instances.append(PPPRInstance(pos, vel, device=self.device))
-            return instances
-
-        for k in range(n_person):
-            if k < len(clusters) and len(clusters[k]):
-                cpos = clusters[k]
-                cvel = np.zeros_like(cpos)
-                pos, vel = map_peaks_to_joints(cpos, cvel)
-            else:
-                pos = t_pose_positions(distance=1.5 + 0.4 * k)
-                vel = torch.zeros_like(pos)
-            # Lateral offset for distinct persons
-            with torch.no_grad():
-                pos = pos.clone()
-                pos[:, 1] += (k - (n_person - 1) / 2.0) * 0.6
-            instances.append(PPPRInstance(pos, vel, device=self.device))
-        return instances
-
-    def optimize(
-        self,
-        heatmap: Union[np.ndarray, torch.Tensor],
-        doppler_volume: Optional[np.ndarray] = None,
-        n_person: Optional[int] = None,
-        warm_start: Optional[List[PPPRInstance]] = None,
-        n_iter: Optional[int] = None,
-    ) -> MHPResult:
-        heatmap_np = heatmap if isinstance(heatmap, np.ndarray) else heatmap.detach().cpu().numpy()
-        h_ori = self._prepare_heatmap(heatmap)
-        cfg = self.optim
-        iters = n_iter if n_iter is not None else cfg.n_iter
-
-        clusters = None
-        if self.multi_person and self.counter is not None:
-            counted, clusters = self.counter.count(heatmap_np)
-            n_person = n_person or counted
-        n_person = n_person or 1
-
-        instances = self._init_instances(
-            heatmap_np, doppler_volume, n_person, clusters, warm_start
-        )
-
-        params = []
-        for inst in instances:
-            params.extend(list(inst.parameters()))
-        optimizer = torch.optim.Adam(params, lr=cfg.lr, betas=cfg.betas)
-
-        history = {"total": [], "em": [], "kine": []}
-        best_loss = float("inf")
-        best_state = [ {k: v.detach().clone() for k, v in inst.state_dict().items()} for inst in instances ]
-        eps_L = 1.0
-        eps_rel = 0.005
-
-        for it in range(iters):
-            optimizer.zero_grad()
-            if len(instances) == 1:
-                h_sim = self.simulator.simulate(instances[0])
-                l_kine = kinematic_loss(instances[0], cfg)
-            else:
-                h_sim = self.simulator.simulate_multi(instances)
-                l_kine = kinematic_loss_multi(instances, cfg)
-            l_em = electromagnetic_loss(h_sim, h_ori, tau_pct=cfg.tau_pct)
-            loss = total_loss(l_em, l_kine, cfg.w_em, cfg.w_kine)
-
-            if not torch.isfinite(loss):
-                break
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(params, 5.0)
-            optimizer.step()
-
-            # Keep quaternions normalized
-            with torch.no_grad():
-                for inst in instances:
-                    for j in inst.joints:
-                        j.rotation.copy_(torch.nn.functional.normalize(j.rotation, dim=-1))
-
-            total_v = float(loss.detach().cpu())
-            em_v = float(l_em.detach().cpu())
-            kine_v = float(l_kine.detach().cpu())
-            history["total"].append(total_v)
-            history["em"].append(em_v)
-            history["kine"].append(kine_v)
-
-            if total_v < best_loss:
-                best_loss = total_v
-                best_state = [
-                    {k: v.detach().clone() for k, v in inst.state_dict().items()}
-                    for inst in instances
-                ]
-
-            # Convergence (Sec. 5.5.4)
-            if total_v < eps_L:
-                break
-            if it >= 5:
-                recent = history["total"][-1]
-                prev = history["total"][-6]
-                if prev > 1e-8 and abs(recent - prev) / abs(prev) < eps_rel:
-                    break
-
-        for inst, state in zip(instances, best_state):
-            inst.load_state_dict(state)
-
+        ``report``: also return IoU, kinematic loss before and after the optimisation, per frame.
+        """
+        c, radar, prior, options = self.config, self.radar, self.prior, self.config.initialization
+        z = remove_static(z)
+        if perturbation:
+            z, prior, options = perturb(z, prior, perturbation, generator, options)
+        theta = initialize(z, radar, prior, **options)
+        if not c.steps:
+            return (theta, {}) if report else theta
         with torch.no_grad():
-            if len(instances) == 1:
-                h_sim = self.simulator.simulate(instances[0])
-            else:
-                h_sim = self.simulator.simulate_multi(instances)
+            measured = heatmap(z, radar, radar.body_ranges)
+            mask, _ = strongest(measured, c.tau)
+            power = torch.logsumexp(theta.beta, 1, keepdim=True)  # total reflected power of the frame
+            omega = torch.log_softmax(theta.omega, -1) - doppler_response(theta.v, theta.p, radar)
+            start = dict(p=theta.p, s=theta.s, q=theta.q, v=theta.v)
+            start["beta"] = torch.logit((theta.beta - power).exp().clamp(1e-5, 0.99))
+            start["omega"] = omega - omega.mean(-1, keepdim=True)
+        free = {k: t.clone().requires_grad_() for k, t in start.items()}
+        slow, fast = [free[k] for k in "psqv"], [free["beta"], free["omega"]]
+        adam = torch.optim.Adam([{"params": slow, "lr": c.lr}, {"params": fast, "lr": c.lr_em}], fused=z.is_cuda)
+        info = {"iou_before": self.overlap(theta, mask), "kine_before": self.kinematic(theta)} if report else {}
+        with torch.enable_grad():
+            for _ in range(c.steps):
+                adam.zero_grad()
+                self.objective(free, measured, mask, self.prior.bones).backward()
+                adam.step()
+        theta = self.assemble({k: t.detach() for k, t in free.items()}, power)
+        if not report:
+            return theta
+        return theta, {**info, "iou_after": self.overlap(theta, mask), "kine_after": self.kinematic(theta)}
 
-        converged = self._check_converged(instances, history)
-        return MHPResult(
-            instances=instances,
-            h_sim=h_sim.detach(),
-            losses={
-                "total": history["total"][-1] if history["total"] else best_loss,
-                "em": history["em"][-1] if history["em"] else 0.0,
-                "kine": history["kine"][-1] if history["kine"] else 0.0,
-                "best": best_loss,
-            },
-            n_person=n_person,
-            converged=converged,
-        )
+    @torch.no_grad()
+    def overlap(self, theta, mask):
+        return iou(strongest(simulate(theta, self.radar, self.radar.body_ranges), self.config.tau)[0], mask)
 
-    def _check_converged(self, instances: List[PPPRInstance], history: Dict) -> bool:
-        if not history["total"]:
-            return False
-        from .skeleton import SKELETON_CONNECTIONS, SKELETON_LENGTHS
-
-        for inst in instances:
-            pos = inst.positions.detach()
-            if not torch.isfinite(pos).all():
-                return False
-            for m, n in SKELETON_CONNECTIONS:
-                key = (min(m, n), max(m, n))
-                ell = SKELETON_LENGTHS.get(key, 0.3)
-                d = torch.norm(pos[m] - pos[n]).item()
-                if d < 0.5 * ell or d > 1.5 * ell:
-                    return False
-        return True
-
-
-def optimize_frame(
-    heatmap: Union[np.ndarray, torch.Tensor],
-    radar: RadarConfig,
-    optim: Optional[OptimConfig] = None,
-    multi_person: bool = False,
-    **kwargs,
-) -> MHPResult:
-    """Convenience wrapper for single-frame MHP optimization."""
-    opt = MHPOptimizer(radar=radar, optim=optim, multi_person=multi_person)
-    return opt.optimize(heatmap, **kwargs)
+    @torch.no_grad()
+    def kinematic(self, theta):
+        return kinematic_loss(theta.p, theta.v, self.prior.bones, self.config.bone_tolerance, self.config.max_angle)
