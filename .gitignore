@@ -5,3 +5,4 @@ __pycache__/
 !/data/.gitkeep
 /checkpoints/*
 !/checkpoints/.gitkeep
+/notebooks/spec.npy

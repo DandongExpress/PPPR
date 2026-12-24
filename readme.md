@@ -6,9 +6,15 @@
 >
 > Accepted at ACM IMWUT (Proceedings of the ACM on Interactive, Mobile, Wearable and Ubiquitous Technologies)
 >
-> [Paper (arXiv)](https://arxiv.org/abs/2512.23054)
+> [Interactive demo](https://dandongexpress.github.io/PPPR/) | [Paper (arXiv)](https://arxiv.org/abs/2512.23054) | [Tutorial in Colab](https://colab.research.google.com/github/DandongExpress/PPPR/blob/main/notebooks/heatmap_to_pppr.ipynb)
 
 ***Update: runnable code and pre-trained weights are available. One command prepares the data, computes the PPPR of every frame and tests the models.***
+
+[![A squat in five views: radar heatmap, point cloud, PPPR, PPPR-Heatmap and PPPR-PC](assets/demo.gif)](https://dandongexpress.github.io/PPPR/)
+
+*A squat as (1) heatmap, (2) point cloud, (3) PPPR, (4) PPPR-Heatmap and (5) PPPR-PC. Dashed: motion capture, only for comparison. Turn the views and choose other movements in the [interactive demo](https://dandongexpress.github.io/PPPR/).*
+
+**New here?** The [tutorial](https://colab.research.google.com/github/DandongExpress/PPPR/blob/main/notebooks/heatmap_to_pppr.ipynb) makes these five views from a real radar recording, step by step. It runs in the browser without a GPU.
 
 ---
 
@@ -189,6 +195,7 @@ PPPR/
 ├── models/                    # PULSE and its versions with PPPR as input
 ├── datasets/mmradpose.py      # Prepared data, split by person, batches
 ├── tools/preprocess_mmradpose.py
+├── notebooks/                 # Tutorial: from a radar heatmap to PPPR
 └── tests/test_pppr.py         # python tests/test_pppr.py, no dataset needed
 ```
 
@@ -217,4 +224,4 @@ PPPR/
 
 ## License
 
-This project is released under the [MIT License](LICENSE). The mmRadPose dataset has its own licence (CC BY-SA 4.0); see its [download page](https://zenodo.org/records/14738837).
+This project is released under the [MIT License](LICENSE). The mmRadPose dataset has its own licence (CC BY-SA 4.0); see its [download page](https://zenodo.org/records/14738837). The animation above and the figures in the notebook are made from it and have the same licence.
