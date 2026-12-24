@@ -36,13 +36,13 @@ PPPR is an **input**, not a network: it takes the place of the heatmap or the po
 
 ## Method
 
-Each joint $j$ is one primitive $\Theta_j = \{\mathbf{p}_j, \mathbf{s}_j, \mathbf{q}_j, \mathbf{v}_j, \beta_j, \boldsymbol{\omega}_j\}$: position, scale, rotation, velocity, opacity (scattering efficiency) and Doppler features.
+Each joint $`j`$ is one primitive $`\Theta_j = \{\mathbf{p}_j, \mathbf{s}_j, \mathbf{q}_j, \mathbf{v}_j, \beta_j, \boldsymbol{\omega}_j\}`$: position, scale, rotation, velocity, opacity (scattering efficiency) and Doppler features.
 
 1. **Initialization** (`pppr/initialization.py`). Radar reflections give positions and radial velocities. They are clustered, mapped to the human skeleton, and every cluster becomes the primitive of its joint.
-2. **Radar simulation** (`pppr/radar_simulation.py`). A differentiable forward model turns the primitives back into a heatmap, $H_{\mathrm{sim}}=\sum_j M_{\mathrm{atten}}M_{\mathrm{range}}M_{\mathrm{Dopp}}M_{\mathrm{angle}}\mathcal{R}_j$, with the range, Doppler and angle processing of the target radar.
-3. **Dual-constraint optimization** (`pppr/mhp.py`, `pppr/losses.py`). 100 Adam steps on $\mathcal{L}_{\mathrm{total}}=w_{\mathrm{EM}}\mathcal{L}_{\mathrm{EM}}+w_{\mathrm{kine}}\mathcal{L}_{\mathrm{kine}}$ with $w_{\mathrm{EM}}=w_{\mathrm{kine}}=0.5$:
-   - $\mathcal{L}_{\mathrm{EM}}=1-\mathrm{IoU}(\mathcal{B}_{\mathrm{sim}},\mathcal{B}_{\mathrm{ori}})$, where the masks $\mathcal{B}$ are the strongest $\tau_{\mathrm{pct}}$ = 10 % of the cells of the simulated and the original heatmap
-   - $\mathcal{L}_{\mathrm{kine}}=\mathcal{L}_{\mathrm{bone}}+\mathcal{L}_{\mathrm{rigid}}+\mathcal{L}_{\mathrm{joint}}$: bone lengths, rigid bone motion and joint angle limits
+2. **Radar simulation** (`pppr/radar_simulation.py`). A differentiable forward model turns the primitives back into a heatmap, $`H_{\mathrm{sim}}=\sum_j M_{\mathrm{atten}}M_{\mathrm{range}}M_{\mathrm{Dopp}}M_{\mathrm{angle}}\mathcal{R}_j`$, with the range, Doppler and angle processing of the target radar.
+3. **Dual-constraint optimization** (`pppr/mhp.py`, `pppr/losses.py`). 100 Adam steps on $`\mathcal{L}_{\mathrm{total}}=w_{\mathrm{EM}}\mathcal{L}_{\mathrm{EM}}+w_{\mathrm{kine}}\mathcal{L}_{\mathrm{kine}}`$ with $`w_{\mathrm{EM}}=w_{\mathrm{kine}}=0.5`$:
+   - $`\mathcal{L}_{\mathrm{EM}}=1-\mathrm{IoU}(\mathcal{B}_{\mathrm{sim}},\mathcal{B}_{\mathrm{ori}})`$, where the masks $`\mathcal{B}`$ are the strongest $`\tau_{\mathrm{pct}}`$ = 10 % of the cells of the simulated and the original heatmap
+   - $`\mathcal{L}_{\mathrm{kine}}=\mathcal{L}_{\mathrm{bone}}+\mathcal{L}_{\mathrm{rigid}}+\mathcal{L}_{\mathrm{joint}}`$: bone lengths, rigid bone motion and joint angle limits
 
 MHP does not use the pose labels of a frame. Its prior knowledge is the average skeleton of the training people. The implementation details are described in the comments of each file.
 
@@ -65,7 +65,7 @@ Within-dataset results reported in the paper, MAJPE / PA-MAJPE in mm (lower is b
 | | PPPR-PC | 87.2 M | 67.90 / 59.07 | 73.98 / 69.11 | 70.47 / 69.17 |
 | PoseformerV2 | **PPPR** | 112.0 M | 62.42 / 56.93 | 63.34 / 54.87 | 72.07 / 69.15 |
 
-This table is from the paper, on MMVR, HuPR and XRF55. The code and weights in this repository are set up for another public dataset, mmRadPose, with [PULSE](https://github.com/DandongExpress/Doppler-Prompting-for-Stable-mmWave-based-Human-Pose-Estimation) (ICML 2026) as the pose network, so the output of `run.py` is not comparable with the table.
+This table is from the paper, on [MMVR](https://zenodo.org/records/12611978), [HuPR](https://github.com/robert80203/HuPR-A-Benchmark-for-Human-Pose-Estimation-Using-Millimeter-Wave-Radar) and [XRF55](https://github.com/aiotgroup/XRF55-repo). The code and weights in this repository are set up for another public dataset, mmRadPose, with [PULSE](https://github.com/DandongExpress/Doppler-Prompting-for-Stable-mmWave-based-Human-Pose-Estimation) (ICML 2026) as the pose network, so the output of `run.py` is not comparable with the table.
 
 ---
 
