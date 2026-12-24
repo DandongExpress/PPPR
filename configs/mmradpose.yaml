@@ -1,0 +1,50 @@
+# PPPR on mmRadPose: the settings of the released weights.
+
+radar:                          # TI IWR6843AOP, 60 GHz, as configured in mmRadPose
+  range_resolution: 0.148       # m per range bin
+  doppler_resolution: 0.078     # m/s per Doppler bin
+  range_bins: 48
+  doppler_bins: 48
+  # (elevation, azimuth) positions of the 12 virtual antennas; the corner of the 4 x 4 grid is empty
+  antennas: [[0, 2], [0, 3], [1, 2], [1, 3], [2, 0], [2, 1], [2, 2], [2, 3], [3, 0], [3, 1], [3, 2], [3, 3]]
+  # first and last bin of the N_d = 16 Doppler bands, relative to zero Doppler, which is removed with the static returns
+  doppler_bands: [[-24, -17], [-16, -11], [-10, -7], [-6, -5], [-4, -4], [-3, -3], [-2, -2], [-1, -1],
+                  [1, 1], [2, 2], [3, 3], [4, 4], [5, 6], [7, 10], [11, 16], [17, 23]]
+  body_ranges: [12, 36]         # range bins where a person can stand
+  typical_range: 3.715          # m, mean distance of the training people
+
+prior: configs/mmradpose_prior.json   # mean pose and bone lengths of the training people
+
+mhp:
+  steps: 100
+  lr: 1.0e-4                    # position, extent, orientation, velocity
+  lr_em: 1.0e-2                 # beta and omega
+  w_em: 0.5
+  w_kine: 0.5
+  tau: 0.1                      # the strongest 10 % of the cells are compared
+  amplitude: 0.5                # share of L_EM that compares amplitudes
+  bone_tolerance: 0.05          # m
+  max_angle: 170.0              # degrees
+
+perturbation:                   # training frames go through MHP several times with small random changes, see pppr/perturbation.py
+  versions: 4
+  amount: 1.0
+  clean: 0.25                   # share of the training samples without perturbation
+
+data:
+  root: data/mmradpose_prepared
+  pppr: data/mmradpose_prepared/pppr.npy
+  val_people: [3]               # validation
+  test_people: [1, 2, 12]       # never used in training; everybody else is training data
+
+train:                          # the settings of PULSE, the same for every input
+  epochs: 20                    # the weights after the last epoch are used
+  batch_size: 64
+  lr: 1.0e-3                    # maximum of the one-cycle schedule, AdamW
+  weight_decay: 0.01
+  grad_clip: 1.0
+  velocity: 0.3                 # weight of the velocity error between frames t-1 and t
+  range_shift: 4                # the person is moved in range by up to this many cells of 0.111 m, in the heatmap and in the PPPR
+  channel_noise: 1.0            # networks that read the heatmap: random antenna errors in training, as large as those of the perturbed PPPR
+  workers: 4                    # reader threads
+  compile: true                 # torch.compile for the training step

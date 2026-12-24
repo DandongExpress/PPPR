@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+/runs/
+/data/*
+!/data/.gitkeep
+/checkpoints/*
+!/checkpoints/.gitkeep

@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pppr"
-version = "1.0.0"
+version = "2.0.0"
 description = "Person Parametric Physics-informed Representation for mmWave-based Human Pose Estimation"
 readme = "readme.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 license = { text = "MIT" }
 authors = [
   { name = "Shuntian Zheng" },
@@ -19,14 +19,9 @@ authors = [
   { name = "Yu Guan" },
 ]
 dependencies = [
-  "torch>=2.0.0",
-  "numpy>=1.21.0",
-  "scipy>=1.7.0",
-  "scikit-learn>=1.0.0",
-  "matplotlib>=3.5.0",
-  "tqdm>=4.62.0",
-  "PyYAML>=6.0",
-  "Pillow>=9.0.0",
+  "torch>=2.4",
+  "numpy>=1.21",
+  "PyYAML>=5.4",
 ]
 
 [project.urls]
