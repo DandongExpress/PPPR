@@ -206,6 +206,7 @@ PPPR/
 - [PULSE](https://github.com/DandongExpress/Doppler-Prompting-for-Stable-mmWave-based-Human-Pose-Estimation) (ICML 2026): the pose network used here
 - [Agile mmWave HPE](https://github.com/DandongExpress/Agile-MmWave-Hpe) (ICME 2026): a small model that replaces the learned radar front end with fixed physics
 - [RadarHPE-Toolbox](https://github.com/DandongExpress/RadarHPE-Toolbox): tutorial, shared data loaders, metrics and models for mmWave human pose estimation
+- [VideoRadarSim](https://github.com/DandongExpress/VideoRadarSim): turns videos of people into simulated mmWave radar data with 3D poses, with one command
 
 ---
 
